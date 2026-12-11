@@ -220,7 +220,7 @@ The project uses a **multi-stage Docker build** for optimized image size and sec
 | `builder` | Installs production dependencies with layer caching |
 | `runtime` | Minimal runtime image running as a **non-root user** (`appuser`) |
 
-The base image is `node:20-alpine`, supporting multi-arch builds (`amd64`, `arm64`, `armv7`).
+The base image is `node:22-alpine`, supporting multi-arch builds (`amd64`, `arm64`, `armv7`).
 
 ### Quick Start
 

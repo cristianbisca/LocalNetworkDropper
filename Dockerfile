@@ -2,7 +2,7 @@
 # syntax=docker/dockerfile:1
 
 # ─── Stage 1: Build/Install dependencies ─────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ COPY package.json package-lock.json* ./
 RUN npm ci --only=production --ignore-scripts
 
 # ─── Stage 2: Runtime ────────────────────────────────────────────────────────
-FROM node:20-alpine AS runtime
+FROM node:22-alpine AS runtime
 
 # Run as non-root user for security
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
