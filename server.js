@@ -4,7 +4,7 @@ function stderrLog(msg) {
 }
 
 // VERSION MARKER - if you don't see this in docker logs, the image wasn't updated
-stderrLog('=== LND-DROPPER v2026-12-22-OIDC-SSO STARTING ===');
+stderrLog('=== LND-DROPPER v2026-12-22-2-OIDC-SSO-WSCLOSE-FIX STARTING ===');
 stderrLog('PID: ' + process.pid + ', Platform: ' + process.platform + ', Node: ' + process.version);
 
 const express = require('express');
@@ -334,7 +334,11 @@ wss.on('connection', (ws, req) => {
   // Authenticate WebSocket connection
   if (!authenticateWebSocket(req)) {
     stderrLog('[WS] Rejected unauthenticated WebSocket connection');
-    ws.close(401, 'Authentication required');
+    // NOTE: the close code MUST be a valid WebSocket status (1000, 1001-1003,
+    // 1007-1011, or 4000-4999). 401 is NOT valid — ws throws a TypeError,
+    // which crashes the process (restart loop). 1008 = Policy Violation.
+    // (This latent bug existed in the old auth code too.)
+    ws.close(1008, 'Authentication required');
     return;
   }
 
