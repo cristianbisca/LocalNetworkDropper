@@ -36,7 +36,11 @@ const sso = createSso({
   clientSecret: process.env.OIDC_CLIENT_SECRET || '',
   tokenHeader: 'X-LND-Token',
   scopes: 'openid profile email',
-  sessionTtlMs: 24 * 60 * 60 * 1000,
+  // 45-day keep-alive (user decision 2026-12-22; middleware default is 24h — this
+  // is LND's override). NOTE: sessions are IN-MEMORY — any container restart/
+  // redeploy wipes them; re-login is then seamless while the authentik cookie
+  // (User Login stage, Session duration) is still alive.
+  sessionTtlMs: 45 * 24 * 60 * 60 * 1000,
   redirectUris: [
     'https://lnd.bsk-software.ro/api/auth/callback',
     'http://192.168.66.51:13010/api/auth/callback',
