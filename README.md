@@ -1,6 +1,6 @@
 # 📡 LND - Local Network File & Clip Dropper
 
-> Zero-config local web utility for sharing files, text snippets, and clipboard content across devices on the same network — no cloud services required. Optional authentication for exposed deployments.
+> Zero-config local web utility for sharing files, text snippets, and clipboard content across devices on the same network — no cloud services required. **Authentication via single sign-on (authentik OIDC + TOTP MFA) — required since 2026-12-22.**
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Node](https://img.shields.io/badge/node-%3E%3D18-green.svg)
@@ -10,7 +10,7 @@
 - **📥 Drag & Drop File Sharing** — Drop files from any device onto the web interface to share them with all connected devices
 - **📋 Shared Clipboard** — Real-time synchronized clipboard buffer across all connected devices
 - **✏️ Text Snippets** — Share links, code snippets, or any text instantly
-- **🔐 Optional Authentication** — Protect your instance with username/password via environment variables
+- **🔐 Single Sign-On (required)** — authentik OIDC with TOTP MFA (Google Authenticator). The legacy username/password login was **removed 2026-12-22**; the auth layer is the vendored `lib/express-sso.js` middleware (see [SSO Integration](#-sso-integration-2026-12-22))
 - **🔍 mDNS Device Discovery** — Auto-discovers other LND instances on the local network via multicast DNS
 - **⚡ WebSocket Real-Time Sync** — Instant updates across all connected browser tabs/devices
 - **🌙 Dark Theme UI** — Clean, responsive interface that works on desktop and mobile
@@ -22,12 +22,14 @@
 # Install dependencies
 npm install
 
+# Configure SSO (copy .env.example and fill in the OIDC_* values — REQUIRED)
+
 # Start the server
 npm start
-
-# Or run in development mode (auto-reload)
-npm run dev
 ```
+
+> **SSO-only build**: if any `OIDC_*` env var is missing, the server still starts
+> (fail-soft) but every login attempt answers `503` until they are set.
 
 The server will display access URLs for all network interfaces:
 
@@ -48,16 +50,20 @@ Open any of these URLs on devices connected to the same network.
 ## 📖 Usage
 
 ### Sharing Files
-1. Open LND in your browser
-2. Drag & drop files onto the drop zone, or click "Browse Files"
+
+1. Sign in with your BSK account (single sign-on overlay)
+2. Drag & drop files onto the drop zone, or click to "Browse Files"
 3. All connected devices receive a notification with download link
 
 ### Shared Clipboard
-1. Type or paste text in the Clipboard tab
-2. Changes auto-sync to all connected devices after ~800ms of inactivity
-3. Use the Copy button to copy to your device's system clipboard
+
+1. Switch to the "Clipboard" tab
+2. Type or paste text in the Clipboard tab
+3. Changes auto-sync to all connected devices after ~800ms of inactivity
+4. Use the Copy button to copy the current clipboard to your device's system clipboard
 
 ### Sharing Text Snippets
+
 1. Switch to the "Share Text" tab
 2. Enter an optional title and the text content
 3. Click "Share Text" (or press Ctrl+Enter)
@@ -74,61 +80,61 @@ cp .env.example .env
 | Environment Variable | Default | Description |
 |---|---|---|
 | `LND_PORT` | `4200` | Port to listen on |
-| `LND_USER` | _(empty)_ | Username for authentication (leave empty to disable) |
-| `LND_PASSWORD` | _(empty)_ | Password for authentication (leave empty to disable) |
+| `OIDC_ISSUER_URL` | _(required)_ | authentik **per-app issuer URL**: `https://auth.bsk-software.ro/application/o/lnd` — authentik serves OIDC discovery per app slug, NOT at the root (the "LND" app must exist first) |
+| `OIDC_CLIENT_ID` | _(required)_ | Client ID of the "LND" OAuth2/OpenID Provider app in authentik |
+| `OIDC_CLIENT_SECRET` | _(required)_ | Client secret of that app (confidential client) |
 | `LND_DEBUG` | `false` | Enable verbose debug logging (`true` or `1`) |
 
-> **Authentication is optional.** Both `LND_USER` and `LND_PASSWORD` must be set (non-empty) to enable authentication. If only one is set, auth remains disabled.
-
-```bash
-# Without authentication (default)
-npm start
-
-# With authentication
-LND_USER=admin LND_PASSWORD=supersecret npm start
-```
+> **SSO is required.** The legacy `LND_USER`/`LND_PASSWORD` login was removed 2026-12-22.
+> Missing `OIDC_*` values = fail-soft: server runs, logins answer `503`, `/api/health` stays green.
 
 ## 🏗️ Architecture
 
 ```
-┌─────────────────────────────────────────────────────┐
-│                    LND Server                        │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────────┐  │
-│  │ Express  │  │ WebSocket│  │   mDNS Discovery │  │
-│  │  HTTP    │  │  Real-   │  │   multicast-dns  │  │
-│  │  API     │  │  time    │  │                  │  │
-│  └────┬─────┘  └────┬─────┘  └──────────────────┘  │
-│       │              │                               │
-│  ┌────▼──────────────▼─────┐                        │
-│  │    In-Memory Store      │                        │
-│  │  • Clipboard Buffer     │                        │
-│  │  • Items Queue          │                        │
-│  │  • Connected Clients    │                        │
-│  └─────────────────────────┘                        │
-└─────────────────────────────────────────────────────┘
-       ▲              ▲              ▲
-       │              │              │
-   ┌───┴───┐      ┌───┴───┐     ┌───┴───┐
-   │Phone  │      │Desktop│     │ Tablet │
-   │Browser│      │Browser│     │ Browser│
-   └───────┘      └───────┘     └───────┘
+┌─────────────────────────────────────────────────────────┐
+│                    LND Server                           │
+│  ┌──────────┐ ┌───────────┐ ┌────────────────────────┐  │
+│  │ Express  │ │ WebSocket │ │ mDNS Discovery         │  │
+│  │ HTTP     │ │ Real-time │ │ multicast-dns          │  │
+│  │ API      │ │ sync      │ │                        │  │
+│  └────┬─────┘ └─────┬─────┘ └────────────────────────┘  │
+│       │             │                                   │
+│  ┌────▼─────────────▼────────────────────────────────┐  │
+│  │ SSO layer: lib/express-sso.js (vendored)          │  │
+│  │ OIDC code+PKCE → authentik → opaque session       │  │
+│  │ tokens (X-LND-Token header / ws?token=)           │  │
+│  └───────────────────────┬───────────────────────────┘  │
+│                          │                              │
+│  ┌───────────────────────▼───────────────────────────┐  │
+│  │ In-Memory Store                                   │  │
+│  │  • Clipboard Buffer     • Items Queue             │  │
+│  │  • Connected Clients                                  │
+│  └───────────────────────────────────────────────────┘  │
+└──────────────────────────┬──────────────────────────────┘
+                           │ OIDC (authorization code + PKCE)
+                   ┌───────▼────────┐
+                   │ authentik (BSK)│  password + TOTP MFA
+                   └────────────────┘
 ```
 
 ### Tech Stack
-- **Backend**: Node.js + Express (HTTP API) + `ws` (WebSocket server)
+- **Backend**: Node.js + Express (HTTP API) + `ws` (WebSocket server) + `openid-client@5` (OIDC, via the vendored SSO middleware)
 - **Frontend**: Vanilla JavaScript, HTML5, CSS3 (zero build step)
 - **Discovery**: `multicast-dns` for mDNS/Zeroconf device discovery
 - **File Uploads**: `multer` for multipart form handling
 
 ### API Endpoints
 
-All endpoints (except auth endpoints) require authentication when `LND_USER` and `LND_PASSWORD` are set. Authentication is done via the `X-LND-Token` header (obtained from `/api/auth/login`) or HTTP Basic Auth.
+All endpoints (except those marked public) require a valid SSO session (`X-LND-Token` header).
 
 | Method | Path | Description | Auth Required |
 |---|---|---|---|
-| `GET` | `/api/auth/status` | Check if authentication is enabled | No |
-| `POST` | `/api/auth/login` | Login and receive a token (`{ user, password }`) | No |
-| `POST` | `/api/auth/logout` | Invalidate the current session token | Yes |
+| `GET` | `/api/auth/status` | SSO status probe (`{authRequired, sso, configured, loginUrl}`) | No |
+| `GET` | `/api/auth/login` | Starts the OIDC login (302 → authentik) | No |
+| `GET` | `/api/auth/callback` | OIDC callback (redirects to `/#sso_token=…`) | No |
+| `GET` | `/api/auth/session` | Current session user (`{user}`) | Yes |
+| `POST` | `/api/auth/logout` | Invalidate the session token | Yes |
+| `GET` | `/api/health` | Health check (public — Docker healthcheck/monitoring) | No |
 | `GET` | `/api/info` | Server info, local IPs, client count | Yes |
 | `GET` | `/api/items` | List last 50 received items | Yes |
 | `POST` | `/api/items/clear` | Clear all items | Yes |
@@ -138,36 +144,39 @@ All endpoints (except auth endpoints) require authentication when `LND_USER` and
 | `POST` | `/api/upload` | Upload file (multipart/form-data) | Yes |
 | `POST` | `/api/text` | Share text snippet (`{ text, title }`) | Yes |
 | `GET` | `/api/download/:fileName` | Download an uploaded file | Yes |
-| `GET` | `/api/health` | Health check | Yes |
 
-### Authentication Flow
+### SSO Flow (OIDC authorization code + PKCE)
 
-```bash
-# 1. Check if auth is enabled
-curl http://localhost:4200/api/auth/status
-# Response: { "authRequired": true }
-
-# 2. Login to get a token
-curl -X POST http://localhost:4200/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"user":"admin","password":"supersecret"}'
-# Response: { "success": true, "token": "9f2c8a..." }
-
-# 3. Use the token in subsequent requests
-curl http://localhost:4200/api/info \
-  -H "X-LND-Token: 9f2c8a..."
+```
+1. User opens LND → login overlay → "🔐 Sign in with BSK"
+2. Browser → GET /api/auth/login → 302 to authentik (password + TOTP MFA)
+3. authentik → GET /api/auth/callback?code&state
+   → middleware validates one-time state + PKCE verifier + nonce,
+     exchanges the code, creates an opaque LND session token (24 h)
+4. Browser redirected to /#sso_token=<token>
+   → frontend stores it (localStorage `lnd_token`), strips the hash
+5. API calls carry X-LND-Token: <token>; WebSocket uses ws://…?token=<token>
 ```
 
-> Tokens are opaque, server-side sessions valid for **24 hours**. The client stores them in `localStorage`. Tokens can be revoked early via `POST /api/auth/logout`.
+Redirect URIs registered in the authentik "LND" app (strict match; the middleware
+enforces the same allowlist server-side):
+
+- `https://lnd.bsk-software.ro/api/auth/callback`
+- `http://192.168.66.51:13010/api/auth/callback`
+- `http://localhost:4321/api/auth/callback` (local dev)
+
+> After "Sign Out", the authentik SSO session may still be alive — the next
+> "Sign in with BSK" can skip the credential prompt. Standard SSO behaviour.
 
 ### WebSocket Messages
 
-When authentication is enabled, append the token as a query parameter: `ws://host:port?token=xxx`
+The client appends the session token as a query parameter: `ws://host:port?token=xxx`.
+Connections without a valid token are rejected (401).
 
 **Client → Server:**
 ```json
 { "type": "clipboard_update", "payload": { "text": "hello" } }
-{ "type": "text_share", "payload": { "text": "...", "title": "..." } }
+{ "type": "text_share", "payload": { "text": "hi", "title": "greeting" } }
 { "type": "ping" }
 ```
 
@@ -175,57 +184,62 @@ When authentication is enabled, append the token as a query parameter: `ws://hos
 ```json
 { "type": "init", "payload": { "clientId", "deviceName", "clipboard", "items", "clientCount" } }
 { "type": "clipboard_update", "payload": { "text", "timestamp" } }
-{ "type": "new_item", "payload": { item } }
+{ "type": "new_item", "payload": { "item" } }
 { "type": "client_connected", "payload": { "clientId", "deviceName", "clientCount" } }
-{ "type": "client_disconnected", "payload": { "clientId", "clientCount" } }
-{ "type": "pong", "payload": { "timestamp" } }
+{ "type": "client_disconnected", "payload": { "clientId", "deviceName", "clientCount" } }
 ```
 
 ## 📁 Project Structure
 
 ```
 LocalNetworkDropper/
-├── .env.example          # Environment variables template
+├── .env.example          # Environment variables template (OIDC_* required)
 ├── package.json          # Dependencies and scripts
-├── server.js             # Express + WebSocket server (with auth middleware)
+├── server.js             # Express + WebSocket server (SSO via lib/express-sso.js)
+├── lib/
+│   └── express-sso.js    # Vendored OIDC SSO middleware — bsk-sso-middleware v1.0.0, DO NOT EDIT
 ├── Dockerfile            # Multi-stage Docker build (builder + runtime)
 ├── docker-compose.yml    # Bridge network compose config (Portainer-ready)
 ├── docker-compose.host.yml  # Host network compose config (mDNS)
 ├── .dockerignore         # Files excluded from Docker context
 ├── public/
-│   ├── index.html        # Main UI (with login overlay)
+│   ├── index.html        # Main UI (SSO login overlay)
 │   ├── styles.css        # Dark theme styling
-│   └── app.js            # Frontend logic (with auth flow)
+│   └── app.js            # Frontend logic (SSO fragment pickup, token handling)
 └── uploads/              # Temporary file storage (auto-cleaned)
 ```
 
 ## 🔒 Security Notes
 
-- All traffic is local-only (no external connections)
+- SSO session tokens are opaque (32 random bytes), validated against a server-side
+  in-memory store — **lost on container restart** (users simply sign in again)
+- The token is delivered via URL **fragment** after the OIDC callback (never sent to
+  the server, never in Referer), stored in `localStorage`, and stripped from the
+  address bar immediately
 - File downloads are protected against directory traversal attacks
 - Maximum file size: 100MB per file
 - Uploaded files are auto-deleted after 24 hours
-- Authentication is optional but recommended when exposing the service outside your LAN
-- Tokens are opaque, server-side sessions (the password is never embedded in them), expire after 24 hours, and are stored in browser `localStorage`
+- Internet-facing origins must use HTTPS (`lnd.bsk-software.ro`); LAN origins run HTTP (homelab trade-off)
 - The Docker container runs as a non-root user (`appuser`) for added security
+- Brute-force protection now lives in authentik (lockout/MFA), not in LND
 
 ## 🐳 Docker Deployment
 
 ### Dockerfile Overview
 
-The project uses a **multi-stage Docker build** for optimized image size and security:
+The project uses a multi-stage Docker build for optimized image size and security:
 
 | Stage | Purpose |
 |---|---|
-| `builder` | Installs production dependencies with layer caching |
-| `runtime` | Minimal runtime image running as a **non-root user** (`appuser`) |
+| `builder` | Installs production dependencies with layer caching (`npm ci`) |
+| `runtime` | Minimal runtime image running as a **non-root user** (`appuser`); copies `server.js`, `lib/`, `public/` |
 
 The base image is `node:22-alpine`, supporting multi-arch builds (`amd64`, `arm64`, `armv7`).
 
 ### Quick Start
 
 ```bash
-# Build and run with docker-compose (bridge network)
+# Configure .env (OIDC_* values — REQUIRED), then:
 docker compose up -d --build
 
 # Access at http://<your-ip>:4200
@@ -233,36 +247,19 @@ docker compose up -d --build
 
 ### Multi-Architecture Builds
 
-Build for multiple platforms using Docker Buildx:
-
 ```bash
-# Build for amd64 and arm64
-docker buildx build --platform linux/amd64,linux/arm64 -t lnd-dropper:latest .
+# Build for multiple platforms with Docker Buildx
+docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -t lnd-dropper:latest .
 
-# Build, tag, and push to a registry
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t yourregistry/lnd-dropper:latest \
-  --push .
+# Build and push to a registry
+docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -t yourregistry/lnd-dropper:latest --push .
 
 # Build for Raspberry Pi (arm/v7)
-docker buildx build --platform linux/arm/v7 \
-  -t lnd-dropper:armv7 \
-  --load .
+docker buildx build --platform linux/arm/v7 -t lnd-dropper:armv7 --load .
 ```
 
-> **Note:** `--push` requires authentication to the target registry (`docker login`). Use `--load` to load the image into local Docker instead.
-
-### Pulling a Pre-Built Image
-
-If a pre-built image is available in a registry:
-
-```yaml
-# In docker-compose.yml, replace build: with image:
-services:
-  lnd:
-    image: yourregistry/lnd-dropper:latest
-    # ... rest of config
-```
+> **Note:** To push to a registry you need to be logged in (`docker login`). Use
+> `--load` to load the image into local Docker instead.
 
 ### Host Network Mode (Recommended for mDNS)
 
@@ -271,7 +268,6 @@ mDNS device discovery requires multicast traffic, which may not work through bri
 **Option 1:** Use the included `docker-compose.host.yml`:
 
 ```bash
-# Build and run with host network mode
 docker compose -f docker-compose.host.yml up -d --build
 ```
 
@@ -280,11 +276,12 @@ docker compose -f docker-compose.host.yml up -d --build
 ```yaml
 services:
   lnd:
-    # ... other config ...
+    # ... other settings ...
     network_mode: host
 ```
 
-> **Note:** With `network_mode: host`, the container uses the host's network directly. The `ports` mapping is not needed since the container listens on the host port.
+> **Note:** With `network_mode: host`, the container uses the host's network directly.
+> The `ports` mapping is not needed since the container listens on the host port.
 
 ### Compose Files Comparison
 
@@ -298,40 +295,26 @@ services:
 | Variable | Default | Description |
 |---|---|---|
 | `LND_PORT` | `4200` | Port to listen on |
-| `LND_USER` | _(empty)_ | Username for authentication |
-| `LND_PASSWORD` | _(empty)_ | Password for authentication |
-| `LND_DEBUG` | `false` | Enable verbose debug logging |
-
-```bash
-# With authentication via .env file
-echo "LND_USER=admin" >> .env
-echo "LND_PASSWORD=your-secure-password" >> .env
-docker compose up -d
-
-# Or inline (not recommended for passwords)
-LND_USER=admin LND_PASSWORD=secret docker compose up -d
-```
+| `OIDC_ISSUER_URL` | _(required)_ | authentik per-app issuer URL (`https://auth.bsk-software.ro/application/o/lnd`) |
+| `OIDC_CLIENT_ID` | _(required)_ | "LND" app client ID in authentik |
+| `OIDC_CLIENT_SECRET` | _(required)_ | "LND" app client secret |
+| `LND_DEBUG` | `false` | Verbose debug logging |
 
 ### Deploy via Portainer (Git Repository)
 
-You can deploy this stack directly through **Portainer** using the Git repository:
+This stack is deployed through **Portainer** using the Git repository:
 
-1. Navigate to **Stacks** → **Add stack** in Portainer
-2. Select **Repository** as the stack editor
-3. Configure:
-   - **Name**: `lnd-dropper`
-   - **Repository URL**: `https://github.com/cristianbisca/LocalNetworkDropper.git`
-   - **Branch**: `main`
-   - **Compose file**: `docker-compose.yml`
-4. Add environment variables (required for authentication):
-   - Click **Add variable** and enter:
-     - `LND_USER` → your desired username
-     - `LND_PASSWORD` → your desired password
-5. Click **Deploy the stack**
+1. **Stacks** → **lnd-dropper** (existing stack, id 3 on vm1) → the compose file comes from this repo
+2. **Environment variables** (Portainer stack Env — required):
+   - `OIDC_ISSUER_URL` → `https://auth.bsk-software.ro`
+   - `OIDC_CLIENT_ID` → from the authentik "LND" app
+   - `OIDC_CLIENT_SECRET` → from the authentik "LND" app (paste directly — never through chat)
+3. **Cutover order matters**: register the redirect URIs in the authentik app and set the
+   stack Env **before** redeploying this repo's code — the new build is SSO-only and
+   fail-soft (503 on login) without the env values.
+4. To update: push to this repo → Portainer → **Update the stack** (redeploy / Pull & Restart).
 
-Portainer will clone the repository, build the image, and start the container with your credentials configured. The `.env.example` file is included in the repo for reference — Portainer environment variables take precedence over any `.env` file.
-
-> **Tip:** To update to the latest version, go to the stack in Portainer and click **Pull & Restart** to fetch the latest changes from the repository.
+> Portainer environment variables take precedence over any `.env` file.
 
 ### Volume Persistence
 
@@ -344,7 +327,8 @@ volumes:
 
 ### Health Check
 
-The container includes a built-in health check that pings `/api/health` every 30 seconds (supports authenticated mode):
+The container health-checks the **public** `/api/health` endpoint every 30 seconds
+(no auth — SSO sessions cannot be used by a healthcheck):
 
 ```bash
 # Check health status
@@ -360,10 +344,10 @@ docker inspect --format='{{range .State.Health.Log}}{{.Output}}{{end}}' lnd-drop
 # Build image only
 docker compose build
 
-# Start containers in background
-docker compose up -d
+# Build and run
+docker compose up -d --build
 
-# Stop containers
+# Stop and remove containers
 docker compose down
 
 # View logs
@@ -378,6 +362,24 @@ docker compose down -v
 # Execute command inside running container
 docker exec -it lnd-dropper sh
 ```
+
+## 🔑 SSO Integration (2026-12-22)
+
+- **Auth layer**: `lib/express-sso.js` — vendored copy of **bsk-sso-middleware v1.0.0**
+  (private repo, local source `C:\AI\bsk-sso-middleware`). **Never edit the vendored copy.**
+  Sync = re-copy from the canonical repo, commit with message `sync express-sso v<X.Y.Z>`.
+  The middleware README (in that repo) documents adoption for the other homelab apps.
+- **Dependency**: `openid-client@^5` — **pinned to major 5**; v6+ was rewritten on
+  `oauth4webapi` and removed the classic API the middleware uses.
+- **Legacy login removed**: the old `LND_USER`/`LND_PASSWORD` mechanism (Basic auth,
+  rate-limited `/api/auth/login`, password overlay) was deleted in the commit
+  *"feat: replace username/password auth with OIDC SSO"* — `git revert` that commit to
+  restore it (this is the clean-removal path if the SSO experiment is abandoned).
+- **Authentik side**: "LND" OAuth2/OpenID Provider application (confidential client),
+  redirect URIs as listed above, access restricted via group + Group Membership policy.
+  Client credentials live in the Portainer stack Env.
+- **Homelab context**: authentik 2026.11.1 runs on vm0 (Portainer git stack id 55,
+  repo `cristianbisca/myAuthentik`); exposed at `https://auth.bsk-software.ro` via NPM.
 
 ## 📄 License
 

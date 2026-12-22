@@ -62,7 +62,9 @@
 
   async function validateToken() {
     try {
-      const response = await fetch('/api/health', {
+      // /api/health is PUBLIC now (Docker healthcheck) — validate against the
+      // protected SSO session endpoint instead
+      const response = await fetch('/api/auth/session', {
         headers: { 'X-LND-Token': authToken }
       });
       return response.ok;
@@ -74,6 +76,18 @@
   function showLoginOverlay() {
     const overlay = document.getElementById('loginOverlay');
     if (overlay) overlay.style.display = 'flex';
+    const errorEl = document.getElementById('loginError');
+    if (errorEl) {
+      const err = sessionStorage.getItem('lnd_sso_error');
+      if (err) {
+        errorEl.textContent = 'SSO login failed: ' + err;
+        errorEl.style.display = 'block';
+        sessionStorage.removeItem('lnd_sso_error');
+      } else {
+        errorEl.textContent = '';
+        errorEl.style.display = 'none';
+      }
+    }
   }
 
   function hideLoginOverlay() {
@@ -104,45 +118,16 @@
     showLoginOverlay();
   }
 
-  async function handleLogin(e) {
-    e.preventDefault();
-    const user = document.getElementById('loginUser').value;
-    const password = document.getElementById('loginPassword').value;
-    const errorEl = document.getElementById('loginError');
-
-    try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user, password })
-      });
-
-      const data = await response.json();
-
-      if (data.success) {
-        authToken = data.token;
-        localStorage.setItem('lnd_token', authToken);
-        errorEl.style.display = 'none';
-        hideLoginOverlay();
-        setLogoutVisible(true);
-        dbg('Login successful');
-        // Now connect WebSocket with token
-        connectWebSocket();
-      } else {
-        errorEl.textContent = data.error || 'Login failed';
-        errorEl.style.display = 'block';
-      }
-    } catch (err) {
-      errorEl.textContent = 'Connection error. Please try again.';
-      errorEl.style.display = 'block';
-    }
-  }
-
-  // Attach login form handler
-  const loginForm = document.getElementById('loginForm');
-  if (loginForm) {
-    loginForm.addEventListener('submit', handleLogin);
-  }
+  // ─── SSO callback pickup (#sso_token=… / #sso_error=… from the OIDC redirect) ─
+  (function consumeSsoFragment() {
+    if (!window.location.hash || window.location.hash.length < 2) return;
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const token = params.get('sso_token');
+    if (token) localStorage.setItem('lnd_token', token);
+    const err = params.get('sso_error');
+    if (err) sessionStorage.setItem('lnd_sso_error', err);
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  })();
 
   // Attach logout button handler
   const logoutBtn = document.getElementById('logoutBtn');
@@ -816,7 +801,7 @@
   // ─── Initialize with Auth Check ──────────────────────────────────────────
   const authOk = await checkAuthStatus();
   if (!authOk) {
-    // Login overlay is showing; handleLogin() calls connectWebSocket() on success
+    // Login overlay is showing; the SSO button navigates to the full login flow
     return;
   }
 

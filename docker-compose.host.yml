@@ -9,6 +9,9 @@ services:
     restart: unless-stopped
     environment:
       - LND_PORT=4200
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
     # Persist uploaded files across container rebuilds
     volumes:
       - ./uploads:/app/uploads

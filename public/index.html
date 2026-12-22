@@ -16,12 +16,9 @@
         <h1>LND</h1>
         <p class="login-subtitle">Local Network Dropper</p>
       </div>
-      <form id="loginForm" class="login-form">
-        <div class="login-error" id="loginError"></div>
-        <input type="text" id="loginUser" placeholder="Username" autocomplete="username" required>
-        <input type="password" id="loginPassword" placeholder="Password" autocomplete="current-password" required>
-        <button type="submit" class="btn btn-primary btn-login">Sign In</button>
-      </form>
+      <div class="login-error" id="loginError" style="display:none"></div>
+      <p class="login-subtitle">Single sign-on via authentik (BSK) — password + TOTP.</p>
+      <a href="/api/auth/login" class="btn btn-primary btn-login">🔐 Sign in with BSK</a>
     </div>
   </div>
 

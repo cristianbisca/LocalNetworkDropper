@@ -4,7 +4,7 @@ function stderrLog(msg) {
 }
 
 // VERSION MARKER - if you don't see this in docker logs, the image wasn't updated
-stderrLog('=== LND-DROPPER v2026-07-29-STDERR-LOGGING STARTING ===');
+stderrLog('=== LND-DROPPER v2026-12-22-OIDC-SSO STARTING ===');
 stderrLog('PID: ' + process.pid + ', Platform: ' + process.platform + ', Node: ' + process.version);
 
 const express = require('express');
@@ -23,94 +23,34 @@ const DEBUG = process.env.LND_DEBUG === '1' || process.env.LND_DEBUG === 'true';
 const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
 
-// ─── Authentication Configuration ───────────────────────────────────────────
-const LND_USER = process.env.LND_USER || '';
-const LND_PASSWORD = process.env.LND_PASSWORD || '';
-const AUTH_ENABLED = !!(LND_USER && LND_PASSWORD);
+// ─── SSO Configuration (OIDC — authentik) ────────────────────────────────────
+// SSO-only build: the legacy LND_USER/LND_PASSWORD login was REMOVED (2026-12-22).
+// Auth layer = lib/express-sso.js (vendored from the bsk-sso-middleware repo, v1.0.0).
+// Required env: OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET.
+// Missing config = fail-soft: server runs, SSO routes answer 503 (health stays up).
+const { createSso } = require('./lib/express-sso');
 
-stderrLog('Auth enabled: ' + (AUTH_ENABLED ? 'YES' : 'NO') +
-  ' | LND_USER set: ' + (!!LND_USER) +
-  ' | LND_PASSWORD set: ' + (!!LND_PASSWORD));
+const sso = createSso({
+  issuerUrl: process.env.OIDC_ISSUER_URL || '',
+  clientId: process.env.OIDC_CLIENT_ID || '',
+  clientSecret: process.env.OIDC_CLIENT_SECRET || '',
+  tokenHeader: 'X-LND-Token',
+  scopes: 'openid profile email',
+  sessionTtlMs: 24 * 60 * 60 * 1000,
+  redirectUris: [
+    'https://lnd.bsk-software.ro/api/auth/callback',
+    'http://192.168.66.51:13010/api/auth/callback',
+    'http://localhost:4321/api/auth/callback', // local dev only
+  ],
+  log: stderrLog,
+  logError: stderrLog,
+  onLogin: (user) => stderrLog(`[SSO] login ok: ${user.username} (${user.sub})`),
+});
 
-if (AUTH_ENABLED) {
-  stderrLog(`[AUTH] Authentication ENABLED - User: ${LND_USER}`);
-} else {
-  stderrLog('[AUTH] Authentication DISABLED - Set LND_USER and LND_PASSWORD to enable');
-}
+stderrLog('SSO configured: ' + (sso.configured ? 'YES' : 'NO - set OIDC_ISSUER_URL / OIDC_CLIENT_ID / OIDC_CLIENT_SECRET'));
 
-// ─── Auth Sessions (server-side token store) ────────────────────────────────
-// Tokens are random opaque strings. The password is never embedded in them.
-const SESSION_TTL = 24 * 60 * 60 * 1000; // 24 hours
-const authSessions = new Map(); // token -> expiresAt (ms)
-
-function createSession() {
-  const token = crypto.randomBytes(32).toString('hex');
-  authSessions.set(token, Date.now() + SESSION_TTL);
-  // Opportunistic cleanup of expired sessions
-  if (authSessions.size > 1000) {
-    const now = Date.now();
-    for (const [t, exp] of authSessions) {
-      if (exp < now) authSessions.delete(t);
-    }
-  }
-  return token;
-}
-
-function isValidSession(token) {
-  if (!token) return false;
-  const exp = authSessions.get(token);
-  if (!exp) return false;
-  if (Date.now() > exp) {
-    authSessions.delete(token);
-    return false;
-  }
-  return true;
-}
-
-// ─── Authentication Middleware ──────────────────────────────────────────────
-function authenticate(req, res, next) {
-  if (!AUTH_ENABLED) {
-    return next();
-  }
-
-  // Check for Authorization header (Basic Auth)
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Basic ')) {
-    const encoded = authHeader.slice(6);
-    const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
-    const [user, password] = decoded.split(':');
-    
-    if (user === LND_USER && password === LND_PASSWORD) {
-      req.authenticated = true;
-      return next();
-    }
-  }
-
-  // Check for custom auth headers (for API calls from frontend)
-  const authUser = req.headers['x-lnd-user'];
-  const authPass = req.headers['x-lnd-password'];
-  
-  if (authUser === LND_USER && authPass === LND_PASSWORD) {
-    req.authenticated = true;
-    return next();
-  }
-
-  // Check for session token (opaque, validated against server-side store)
-  const bearerToken = req.headers['x-lnd-token'];
-  if (bearerToken && isValidSession(bearerToken)) {
-    req.authenticated = true;
-    return next();
-  }
-
-  res.setHeader('WWW-Authenticate', 'Basic realm="LND Dropper"');
-  res.status(401).json({ error: 'Authentication required' });
-}
-
-// ─── Public Middleware - expose auth status to frontend ──────────────────────
-function authStatusMiddleware(req, res, next) {
-  res.setHeader('X-LND-Auth-Required', AUTH_ENABLED ? 'true' : 'false');
-  next();
-}
+// (Session store + auth middleware now live in lib/express-sso.js — see `sso` above.
+//  WS auth uses sso.getSession(token); API auth uses the sso.authenticate mount below.)
 
 // Ensure upload directory exists
 if (!fs.existsSync(UPLOAD_DIR)) {
@@ -196,63 +136,21 @@ const upload = multer({
 
 // ─── HTTP API Routes ────────────────────────────────────────────────────────
 
-// ─── Auth Endpoints (public) ────────────────────────────────────────────────
+// ─── SSO Routes (lib/express-sso, mounted at /api/auth) ─────────────────────
+// Public:    GET /api/auth/login | /api/auth/callback | /api/auth/status
+// Protected: GET /api/auth/session | POST /api/auth/logout (by the middleware itself)
+app.use('/api/auth', sso.router);
 
-// Check if authentication is enabled
-app.get('/api/auth/status', (req, res) => {
-  res.json({ authRequired: AUTH_ENABLED });
-});
-
-// Per-IP login rate limiting (brute-force protection)
-const loginAttempts = new Map(); // ip -> { failures, windowStart, blockedUntil }
-const LOGIN_MAX_FAILURES = 10;
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-
-// Login endpoint - returns a token for session-based auth
-app.post('/api/auth/login', (req, res) => {
-  if (!AUTH_ENABLED) {
-    return res.status(405).json({ error: 'Authentication is not enabled' });
-  }
-
-  const now = Date.now();
-  const ip = req.ip;
-  let entry = loginAttempts.get(ip);
-  if (!entry || now - entry.windowStart > LOGIN_WINDOW_MS) {
-    entry = { failures: 0, windowStart: now, blockedUntil: 0 };
-    loginAttempts.set(ip, entry);
-  }
-
-  if (now < entry.blockedUntil) {
-    return res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes.' });
-  }
-
-  const { user, password } = req.body;
-
-  if (user === LND_USER && password === LND_PASSWORD) {
-    entry.failures = 0;
-    res.json({ success: true, token: createSession() });
-  } else {
-    entry.failures++;
-    if (entry.failures >= LOGIN_MAX_FAILURES) {
-      entry.blockedUntil = now + LOGIN_WINDOW_MS;
-      entry.failures = 0;
-      stderrLog(`[AUTH] Too many failed logins from ${ip} - blocking for 15 minutes`);
-    }
-    res.status(401).json({ error: 'Invalid credentials' });
-  }
+// Health check — PUBLIC (Docker healthcheck + monitoring cannot hold SSO sessions).
+// Must stay registered BEFORE the /api authenticate mount below.
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', uptime: process.uptime(), ssoConfigured: sso.configured });
 });
 
 // ─── Protected API Routes ───────────────────────────────────────────────────
 
-// Apply auth middleware to all /api routes (except auth endpoints above)
-app.use('/api', authenticate);
-
-// Logout endpoint - invalidates the session token (requires valid token)
-app.post('/api/auth/logout', (req, res) => {
-  const token = req.headers['x-lnd-token'];
-  if (token) authSessions.delete(token);
-  res.json({ success: true });
-});
+// Apply SSO session middleware to all remaining /api routes
+app.use('/api', sso.authenticate);
 
 // Get server info and local IP addresses
 app.get('/api/info', (req, res) => {
@@ -400,10 +298,7 @@ app.get('/api/download/:fileName', (req, res) => {
   });
 });
 
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', uptime: process.uptime() });
-});
+// (Health check moved up — it must stay public, before the /api auth middleware)
 
 // ─── HTTP Server & WebSocket ────────────────────────────────────────────────
 const server = http.createServer(app);
@@ -428,27 +323,18 @@ function broadcastWithSender(message, senderClient) {
 }
 
 // ─── WebSocket Authentication Helper ────────────────────────────────────────
+// SSO-only: every WS connection must carry a valid session token (ws?token=xxx)
 function authenticateWebSocket(req) {
-  if (!AUTH_ENABLED) return true;
-
-  // Check query parameter token: ws?token=xxx
   const urlParams = new URL(req.url, `http://localhost:${PORT}`);
   const token = urlParams.searchParams.get('token');
-  
-  if (token && isValidSession(token)) {
-    return true;
-  }
-
-  return false;
+  return Boolean(token) && Boolean(sso.getSession(token));
 }
 
 wss.on('connection', (ws, req) => {
   // Authenticate WebSocket connection
   if (!authenticateWebSocket(req)) {
-    if (AUTH_ENABLED) {
-      stderrLog('[WS] Rejected unauthenticated WebSocket connection');
-      ws.close(401, 'Authentication required');
-    }
+    stderrLog('[WS] Rejected unauthenticated WebSocket connection');
+    ws.close(401, 'Authentication required');
     return;
   }
 

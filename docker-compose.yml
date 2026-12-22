@@ -11,9 +11,11 @@ services:
       - "13010:3000"
     environment:
       LND_PORT: "3000"
-      # Authentication (optional - set via Portainer env vars or .env file)
-      LND_USER: ${LND_USER:-}
-      LND_PASSWORD: ${LND_PASSWORD:-}
+      # SSO (OIDC — authentik) — REQUIRED; values come from Portainer stack Env.
+      # Register the redirect URIs in the authentik "LND" app (see README).
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       # Debug mode (optional)
       LND_DEBUG: "${LND_DEBUG:-false}"
     # Persist uploaded files across container rebuilds
