@@ -366,7 +366,8 @@ docker exec -it lnd-dropper sh
 ## 🔑 SSO Integration (2026-12-22)
 
 - **Auth layer**: `lib/express-sso.js` — vendored copy of **bsk-sso-middleware v1.0.0**
-  (private repo, local source `C:\AI\bsk-sso-middleware`). **Never edit the vendored copy.**
+  (private repo `github.com/cristianbisca/bsk-sso-middleware`; local source `C:\AI\bsk-sso-middleware`).
+  **Never edit the vendored copy.**
   Sync = re-copy from the canonical repo, commit with message `sync express-sso v<X.Y.Z>`.
   The middleware README (in that repo) documents adoption for the other homelab apps.
 - **Dependency**: `openid-client@^5` — **pinned to major 5**; v6+ was rewritten on
