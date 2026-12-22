@@ -4,7 +4,7 @@ function stderrLog(msg) {
 }
 
 // VERSION MARKER - if you don't see this in docker logs, the image wasn't updated
-stderrLog('=== LND-DROPPER v2026-12-22-2-OIDC-SSO-WSCLOSE-FIX STARTING ===');
+stderrLog('=== LND-DROPPER v2026-12-22-3-SSO-LOGOUT STARTING ===');
 stderrLog('PID: ' + process.pid + ', Platform: ' + process.platform + ', Node: ' + process.version);
 
 const express = require('express');

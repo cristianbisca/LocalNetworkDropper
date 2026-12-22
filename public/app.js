@@ -14,6 +14,7 @@
   const items = new Map(); // id -> item data
   let authRequired = false;
   let authToken = null;
+  let ssoLogoutUrl = null; // IdP end-session endpoint (from /api/auth/status)
 
   // Debug logging - controlled by server via init message, or ?debug=1 URL param
   let debugMode = new URLSearchParams(window.location.search).get('debug') === '1';
@@ -28,6 +29,7 @@
       const response = await fetch('/api/auth/status');
       const data = await response.json();
       authRequired = data.authRequired;
+      ssoLogoutUrl = data.logoutUrl || null;
       dbg('Auth required:', authRequired);
 
       if (authRequired) {
@@ -100,10 +102,16 @@
     if (btn) btn.style.display = visible ? '' : 'none';
   }
 
-  function handleLogout() {
-    // Invalidate the session server-side, then drop local state
+  async function handleLogout() {
+    // 1. Invalidate the app session server-side (best effort, 3 s cap), then
+    //    drop local state
     if (authToken) {
-      authenticatedFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      try {
+        await Promise.race([
+          authenticatedFetch('/api/auth/logout', { method: 'POST' }),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      } catch (e) { /* proceed with local cleanup anyway */ }
     }
     localStorage.removeItem('lnd_token');
     authToken = null;
@@ -115,7 +123,18 @@
       ws = null;
     }
     setLogoutVisible(false);
-    showLoginOverlay();
+    // 2. Full SSO logout: navigate to the IdP end-session endpoint so the
+    //    authentik session ends too — the next login (in ANY app) then runs
+    //    the full authentication flow (password + TOTP). Requires the
+    //    authentik provider's Invalidation flow = `default-invalidation-flow`
+    //    (contains the User Logout stage); with the default
+    //    `default-provider-invalidation-flow` the IdP session survives and
+    //    this is an app-local logout (next login would be silent).
+    if (ssoLogoutUrl) {
+      window.location.href = ssoLogoutUrl;
+    } else {
+      showLoginOverlay();
+    }
   }
 
   // ─── SSO callback pickup (#sso_token=… / #sso_error=… from the OIDC redirect) ─
