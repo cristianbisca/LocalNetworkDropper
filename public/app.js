@@ -99,7 +99,7 @@
 
   function setLogoutVisible(visible) {
     const btn = document.getElementById('logoutBtn');
-    if (btn) btn.style.display = visible ? '' : 'none';
+    if (btn) btn.classList.toggle('d-none', !visible);
   }
 
   async function handleLogout() {

@@ -817,3 +817,11 @@ body {
     padding: 28px 24px;
   }
 }
+
+/* CSP-safe visibility utility: style-src 'self' blocks inline style=""
+   attributes, so hide/show goes through this class + classList (see
+   setLogoutVisible in app.js). Placed LAST on purpose: .btn sets
+   display:inline-flex, and equal-specificity rules resolve by source order. */
+.d-none {
+  display: none;
+}
